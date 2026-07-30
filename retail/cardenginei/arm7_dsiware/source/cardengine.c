@@ -25,6 +25,7 @@
 #include <nds/interrupts.h>
 #include <nds/input.h>
 #include <nds/timers.h>
+#include <nds/arm7/clock.h> // rtcGetTimeAndDate / RTCtime (TimeLock)
 #include <nds/arm7/audio.h>
 #include <nds/arm7/i2c.h>
 #include <nds/memory.h> // tNDSHeader
@@ -113,6 +114,12 @@ static int sdRightsTimer = 0;
 static int languageTimer = 0;
 static int swapTimer = 0;
 int afterSwapTimer = 0;
+
+// TimeLock TEMP (Fase C.2a): timer via RTC (orologio reale). Dopo ~1 min reale apre l'IGM una volta.
+static int tlFrameCtr = 0;
+static bool tlStarted = false;
+static u32 tlStartSecs = 0;
+static bool tlTriggered = false;
 static int returnTimer = 0;
 static int softResetTimer = 0;
 static int ramDumpTimer = 0;
@@ -720,6 +727,29 @@ void myIrqHandlerVBlank(void) {
 		i2cWriteRegister(0x4A, 0x70, 0x01);
 		i2cWriteRegister(0x4A, 0x11, 0x01);		// Reboot into error screen if SD card is removed
 	} */
+
+	// TimeLock TEMP (Fase C.2a): timer via RTC (orologio reale). Legge l'RTC ~1 volta/sec; dopo ~1
+	// minuto reale apre l'IGM una volta sola, per provare l'RTC prima di leggere il limite da config.
+	if (!tlTriggered && (valueBits & igmAccessible) && !wifiIrq) {
+		if (++tlFrameCtr >= 60) {
+			tlFrameCtr = 0;
+			RTCtime tlNow;
+			rtcGetTimeAndDate((uint8*)&tlNow);
+			u32 tlNowSecs = (u32)tlNow.hours*3600 + (u32)tlNow.minutes*60 + (u32)tlNow.seconds;
+			if (!tlStarted) {
+				tlStarted = true;
+				tlStartSecs = tlNowSecs;
+			} else {
+				u32 tlElapsed = (tlNowSecs >= tlStartSecs) ? (tlNowSecs - tlStartSecs) : (tlNowSecs + 86400 - tlStartSecs);
+				if (tlElapsed >= 60) {
+					tlTriggered = true;
+					bakData();
+					inGameMenu();
+					restoreBakData();
+				}
+			}
+		}
+	}
 
 	if ((0 == (REG_KEYINPUT & igmHotkey) && 0 == (REG_EXTKEYINPUT & (((igmHotkey >> 10) & 3) | ((igmHotkey >> 6) & 0xC0))) && (valueBits & igmAccessible) && !wifiIrq) /* || returnToMenu */ || sharedAddr[5] == 0x4C4D4749 /* IGML */) {
 		bakData();
